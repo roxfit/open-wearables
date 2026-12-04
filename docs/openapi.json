@@ -19745,6 +19745,21 @@
             "title": "Name",
             "example": "Morning Run"
           },
+          "external_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "External Id",
+            "description": "The workout's ID at its provider, for the vendor workout detail endpoint.",
+            "examples": [
+              "8234567890"
+            ]
+          },
           "start_time": {
             "type": "string",
             "format": "date-time",

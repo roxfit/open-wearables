@@ -116,6 +116,14 @@ class TestWorkoutsEndpoints:
         assert any(w["id"] == str(workout1.id) for w in data)
         assert any(w["id"] == str(workout2.id) for w in data)
 
+    def test_get_workouts_returns_provider_external_id(self, client: TestClient, db: Session) -> None:
+        """The provider's workout ID is returned, so a client can call the vendor detail endpoint."""
+        user = UserFactory()
+        mapping = DataSourceFactory(user=user, provider=ProviderName.POLAR)
+        EventRecordFactory(mapping=mapping, category="workout", type_="running", external_id="polar-123")
+
+        assert _fetch_one(client, user.id)["external_id"] == "polar-123"
+
     def test_get_workouts_empty_list(self, client: TestClient, db: Session) -> None:
         """Test retrieving workouts for a user with no workouts."""
         # Arrange
