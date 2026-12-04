@@ -18,15 +18,7 @@ from app.services.outgoing_webhooks import svix as svix_service
 logger = getLogger(__name__)
 
 
-@shared_task(
-    name="app.integrations.celery.tasks.emit_webhook_event_task.emit_webhook_event",
-    bind=True,
-    max_retries=2,
-    default_retry_delay=5,
-    acks_late=True,
-)
-def emit_webhook_event(
-    self: Any,
+def deliver_event(
     event_type: str,
     payload: dict[str, Any],
     *,
@@ -80,6 +72,27 @@ def emit_webhook_event(
             len(errors),
             event_type,
         )
-        raise self.retry(exc=exc)
+        raise exc
 
     return {"event_type": event_type, "sent": sent, "errors": errors}
+
+
+@shared_task(
+    name="app.integrations.celery.tasks.emit_webhook_event_task.emit_webhook_event",
+    bind=True,
+    max_retries=2,
+    default_retry_delay=5,
+    acks_late=True,
+)
+def emit_webhook_event(
+    self: Any,
+    event_type: str,
+    payload: dict[str, Any],
+    *,
+    channels: list[str] | None = None,
+    idempotency_key: str | None = None,
+) -> dict[str, Any]:
+    try:
+        return deliver_event(event_type, payload, channels=channels, idempotency_key=idempotency_key)
+    except Exception as exc:
+        raise self.retry(exc=exc)

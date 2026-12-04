@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -29,6 +29,11 @@ class Workout(BaseModel):
 
 
 class WorkoutDetailed(Workout):
+    external_id: str | None = None
+    segments: list[dict[str, Any]] | dict[str, Any] | None = None
+    hr_zones: list[dict[str, Any]] | dict[str, Any] | None = None
+    power_zones: list[dict[str, Any]] | dict[str, Any] | None = None
+    moving_time_seconds: int | None = None
     heart_rate_samples: list[TimeSeriesSample] | None = None
 
 

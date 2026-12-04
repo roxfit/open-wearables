@@ -44,6 +44,7 @@ from .renew_oura_webhooks_task import renew_oura_webhooks
 from .seed_data_task import generate_seed_data
 from .send_email_task import send_invitation_email_task
 from .sync_vendor_data_task import sync_vendor_data
+from .webhook_outbox_task import drain_webhook_outbox
 from .webhook_push_task import process_webhook_push
 
 __all__ = [
@@ -79,4 +80,5 @@ __all__ = [
     "renew_oura_webhooks",
     # Outgoing webhooks
     "emit_webhook_event",
+    "drain_webhook_outbox",
 ]

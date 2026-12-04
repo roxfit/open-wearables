@@ -7,14 +7,19 @@ happens in the worker process.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import re
 from typing import Any
 from uuid import UUID
 
+from celery import current_app
+
 from app.constants.webhooks.events import SERIES_TYPE_TO_GRANULAR_EVENT, SERIES_TYPE_TO_GROUP_EVENT
 from app.schemas.webhooks.event_types import WebhookEventType
 from app.services.outgoing_webhooks import svix as svix_service
+from app.services.outgoing_webhooks.outbox import persist
 
 logger = logging.getLogger(__name__)
 
@@ -42,20 +47,18 @@ def _dispatch(
     channels: list[str] | None = None,
     idempotency_key: str | None = None,
 ) -> None:
-    """Schedule the Celery emit task.
+    """Persist before enqueueing; periodic draining recovers broker outages.
 
-    Silently drops the event when Svix is not configured or the broker
-    (Redis) is unreachable so that data ingestion is never blocked by
-    webhook infrastructure.
+    Source data is already committed. Reconciliation covers a crash or database
+    failure in the narrow gap before this separate outbox transaction commits.
     """
     if not svix_service.is_enabled():
         return
+    persist(str(event_type), payload, channels, idempotency_key)
     try:
-        from app.integrations.celery.tasks.emit_webhook_event_task import emit_webhook_event
-
-        emit_webhook_event.delay(event_type, payload, channels=channels, idempotency_key=idempotency_key)
+        current_app.send_task("app.integrations.celery.tasks.webhook_outbox_task.drain_webhook_outbox")
     except Exception:
-        logger.warning("Could not enqueue webhook event %s", event_type, exc_info=True)
+        logger.warning("Webhook persisted; broker unavailable, periodic drain will retry", exc_info=True)
 
 
 def on_workout_created(
@@ -154,6 +157,14 @@ def on_sleep_created(
     stages: dict[str, int | None] | None = None,
     is_nap: bool | None = None,
 ) -> None:
+    # A merged session can change while retaining its record ID. Deduplicate
+    # identical snapshots, not every future version of the session.
+    revision = hashlib.sha256(
+        json.dumps(
+            [start_time, end_time, zone_offset, duration_seconds, efficiency_percent, stages, is_nap, provider, device],
+            sort_keys=True,
+        ).encode()
+    ).hexdigest()
     _dispatch(
         WebhookEventType.SLEEP_CREATED,
         {
@@ -171,7 +182,7 @@ def on_sleep_created(
                 "is_nap": is_nap,
             },
         },
-        idempotency_key=f"sleep.created.{record_id}",
+        idempotency_key=f"sleep.created.{record_id}.{revision}",
         channels=[f"user.{user_id}"],
     )
 

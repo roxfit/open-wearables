@@ -9,6 +9,7 @@ from app.schemas.responses.activity import (
     MenstrualCycleRecord,
     SleepSession,
     Workout,
+    WorkoutDetailed,
 )
 from app.schemas.utils import PaginatedResponse
 from app.services import ApiKeyDep
@@ -121,3 +122,12 @@ def delete_menstrual_cycle(
     """Delete a menstrual cycle record."""
     if not event_record_service.delete_event_record(db, user_id, cycle_id, "menstrual_cycle"):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Menstrual cycle record not found")
+
+
+@router.get("/users/{user_id}/events/workouts/{workout_id}", response_model=WorkoutDetailed)
+def get_stored_workout(user_id: UUID, workout_id: UUID, db: DbSession, _api_key: ApiKeyDep):
+    """Read stored workout detail without triggering a provider fetch."""
+    workout = event_record_service.get_workout_detailed(db, user_id, workout_id)
+    if workout is None:
+        raise HTTPException(status_code=404, detail="Workout not found")
+    return workout

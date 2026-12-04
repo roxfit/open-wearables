@@ -112,6 +112,10 @@ def create_celery() -> Celery:
     celery_app.autodiscover_tasks(["app.integrations.celery.tasks", "app.integrations.celery.tasks.garmin"])
 
     celery_app.conf.beat_schedule = {
+        "drain-webhook-outbox": {
+            "task": "app.integrations.celery.tasks.webhook_outbox_task.drain_webhook_outbox",
+            "schedule": 60.0,
+        },
         "sync-all-users-periodic": {
             "task": "app.integrations.celery.tasks.periodic_sync_task.sync_all_users",
             "schedule": float(settings.sync_interval_seconds),

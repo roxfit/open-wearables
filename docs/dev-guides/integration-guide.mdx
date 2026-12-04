@@ -643,12 +643,13 @@ To page through results, pass `cursor=<next_cursor>` until `has_more` is `false`
       "sleep_duration_seconds": null,
       "sleep_efficiency_percent": null,
       "resting_heart_rate_bpm": 58,
-      "avg_hrv_sdnn_ms": 45.5,
+      "avg_hrv_sdnn_ms": null,
+      "avg_hrv_rmssd_ms": 45.5,
       "avg_spo2_percent": 97.0,
       "recovery_score": 78
     }
     ```
-    `recovery_score` is 0–100. `avg_hrv_sdnn_ms` contains RMSSD for Whoop (the field holds whichever HRV metric the provider reports). All fields except `date` and `source` are nullable.
+    `recovery_score` is 0-100. `avg_hrv_rmssd_ms` contains RMSSD. SDNN and RMSSD are distinct measurements; `avg_hrv_sdnn_ms` remains null when SDNN is unavailable. Earlier recovery responses incorrectly labeled RMSSD as SDNN; consumers must not merge that legacy field into SDNN history. All fields except `date` and `source` are nullable.
   </Tab>
   <Tab title="BodySummary">
     ```json
@@ -973,7 +974,7 @@ async def main():
   </Accordion>
 
   <Accordion title="Timeseries endpoint returns empty data">
-    `start_time`, `end_time`, and `types` are all required. `types` is repeated:
+    `start_time` and `end_time` are required. Omit `types` for all available types, or repeat it to select specific types:
 
     ```bash
     ?start_time=2025-01-15T00:00:00Z&end_time=2025-01-15T23:59:59Z&types=heart_rate&types=steps
@@ -1010,3 +1011,15 @@ async def main():
   </Card>
 </CardGroup>
 
+
+
+## Stored workout detail
+
+`GET /api/v1/users/{user_id}/events/workouts/{workout_id}` uses the same
+`X-Open-Wearables-API-Key` authentication as the workout list. Both IDs are
+UUIDs. A missing workout or a workout belonging to another user returns 404.
+The response extends the workout summary with `external_id`, stored `segments`,
+`hr_zones`, `power_zones` and `moving_time_seconds`. These fields can be null.
+Their availability depends on what the provider imported. Retrieve heart-rate
+streams through the timeseries endpoint; this endpoint does not load them.
+Vendor-specific route data is not implied by the normalized response.

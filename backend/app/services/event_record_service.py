@@ -777,16 +777,22 @@ class EventRecordService(
 
         details: WorkoutDetails | None = record.detail if isinstance(record.detail, WorkoutDetails) else None
 
+        avg_pace_sec_per_km = None
         if details and record.type in WORKOUTS_WITH_PACE:
             # Seconds per kilometer - speed is in meters per second
             if details.average_speed and details.average_speed > 0:
                 avg_pace_sec_per_km = 1000 / details.average_speed
-            elif details.distance > 0:  # ty:ignore[unsupported-operator]
+            elif details.distance is not None and details.distance > 0 and record.duration_seconds is not None:  # ty:ignore[unsupported-operator]
                 avg_pace_sec_per_km = record.duration_seconds / details.distance * 1000  # ty:ignore[unsupported-operator]
         else:
             avg_pace_sec_per_km = None
 
         return WorkoutDetailed(
+            external_id=record.external_id,
+            segments=details.segments if details else None,
+            hr_zones=details.hr_zones if details else None,
+            power_zones=details.power_zones if details else None,
+            moving_time_seconds=details.moving_time_seconds if details else None,
             id=record.id,
             type=record.type or "unknown",
             name=None,

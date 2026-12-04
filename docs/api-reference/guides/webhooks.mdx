@@ -302,6 +302,12 @@ Every payload envelope has `type` (the event name as a string) and `data`.
 
 ### `sleep.created`
 
+Sleep session IDs can remain the same after merging. The emitter uses a
+content-sensitive delivery identity: identical snapshots deduplicate, while a
+changed snapshot can be delivered again. Consumers should retain the source
+session ID and reconcile with the sleep API rather than treating delivery order
+as a source revision number.
+
 ```json
 {
   "type": "sleep.created",
@@ -643,3 +649,20 @@ curl -X POST "http://localhost:8000/api/v1/webhooks/endpoints/ep_2t8Q4Xv9mNkRpLz
 ```
 
 Omit the body to default to `workout.created`.
+
+
+### Durable dispatch in the ROXFIT fork
+
+Apply migration `a4821d67ef09` before deploying this version of the backend or
+workers. Outgoing events are committed to `webhook_outbox` before requesting
+Celery delivery. If the broker is unavailable, the event remains pending.
+Celery Beat schedules a drain every minute. Keep both Beat and the worker
+running. Failed Svix calls retain the row with capped exponential backoff;
+successful handoff to Svix removes it. Svix handles delivery to your endpoint.
+A connection error is a failure, never a successful handoff.
+
+The source write and outbox write are separate transactions. Consumers must
+still periodically reconcile against source APIs to cover the interval between
+those commits, disabled dispatch and upstream corrections. Pending rows are
+removed when their source user is deleted. Monitor oldest pending age and
+attempt counts; retries do not expire automatically.
