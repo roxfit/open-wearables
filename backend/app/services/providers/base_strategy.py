@@ -107,6 +107,9 @@ class ProviderCapabilities:
     max_historical_days:
         Hard upper limit on how far back the provider allows data to be
         fetched. ``None`` means no known limit. Garmin: 30 days, Polar: 365 days.
+    undated_workout_feed:
+        The workout pull returns the same feed regardless of the requested
+        date window. Fetch it on the newest page of a paged historical sync.
     """
 
     rest_pull: bool = False
@@ -119,6 +122,7 @@ class ProviderCapabilities:
     webhook_subscription_per_user: bool = False
     webhook_inbound_secret: bool = False
     max_historical_days: int | None = None
+    undated_workout_feed: bool = False
 
     def __post_init__(self) -> None:
         if self.webhook_stream and self.webhook_ping:
@@ -247,9 +251,10 @@ class BaseProviderStrategy(ABC):
             end = end_date
             while end > start_date:
                 start = max(start_date, end - timedelta(days=30))
-                page = celery_app.signature(
-                    CeleryTask.SYNC_VENDOR_DATA.value, kwargs=payload(start, end), immutable=True
-                )
+                kwargs = payload(start, end)
+                if pages and self.capabilities.undated_workout_feed:
+                    kwargs["_skip_undated_workouts"] = True
+                page = celery_app.signature(CeleryTask.SYNC_VENDOR_DATA.value, kwargs=kwargs, immutable=True)
                 if pages:
                     page.set(countdown=60 if (end_date - end).days < 90 else 300)
                 pages.append(page)
