@@ -22,6 +22,8 @@ In v0.7 and below, Open Wearables runs a historical sync automatically when a us
 To control the range yourself, set `HISTORICAL_SYNC_ON_CONNECT=false` and call `POST /api/v1/providers/{provider}/users/{user_id}/sync/historical` explicitly, where `days` defaults to 90 and is capped at the provider's max range below (and at 3650 overall). The response's `days`, `start_date` and `end_date` reflect the window scheduled for sync, not the value you requested. See [Historical Backfill](/dev-guides/integration-guide#step-3-historical-backfill-automatic) in the Integration Guide for the full flow.
 
 For pull-based requests longer than 90 days after provider limits, the worker processes 30-day pages from newest to oldest. The next page waits for the previous task to finish. The delay is one minute between the first three pages and five minutes thereafter. The returned task ID identifies the final page. Historical tasks leave the live sync cursor unchanged.
+
+Polar's workout feed has no date window, so the worker fetches it on the newest page only. Date-based data, including Polar's 24/7 data, still syncs on every page.
 </Info>
 
 ## Maximum Historical Range

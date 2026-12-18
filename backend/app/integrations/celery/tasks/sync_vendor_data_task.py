@@ -114,6 +114,7 @@ def sync_vendor_data(
     is_historical: bool = False,
     _skip_linked_fan_out: bool = False,
     _linked_primary_user_id: str | None = None,
+    _skip_undated_workouts: bool = False,
 ) -> dict[str, Any]:
     """
     Synchronize workout/exercise/activity data from all providers the user is connected to.
@@ -129,6 +130,8 @@ def sync_vendor_data(
             cursor is not clobbered by a user-initiated historical pull.
         _skip_linked_fan_out: Internal flag set to True when this task was triggered
             by another profile's fan-out.  Prevents infinite fan-out loops.
+        _skip_undated_workouts: Set on older historical pages to skip a workout
+            feed that ignores the date window.
 
     Returns:
         dict with sync results per provider
@@ -357,8 +360,10 @@ def sync_vendor_data(
                         with suppress(ValueError):
                             end_dt = datetime.fromisoformat(end_date.replace("Z", "+00:00"))
 
-                    # Sync workouts
-                    if strategy.workouts:
+                    skip_undated_workouts = (
+                        is_historical and _skip_undated_workouts and strategy.capabilities.undated_workout_feed
+                    )
+                    if strategy.workouts and not skip_undated_workouts:
                         params = build_sync_params(effective_start, end_date)
                         _emit_sync_status(
                             emit_sync_progress,
@@ -531,6 +536,7 @@ def sync_vendor_data(
                                     "is_historical": is_historical,
                                     "_skip_linked_fan_out": True,
                                     "_linked_primary_user_id": user_id,
+                                    **({"_skip_undated_workouts": True} if skip_undated_workouts else {}),
                                 }
                             )
 

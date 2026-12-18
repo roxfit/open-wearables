@@ -49,6 +49,7 @@ class PolarStrategy(BaseProviderStrategy):
             webhook_registration_api=True,
             webhook_inbound_secret=True,
             max_historical_days=365,
+            undated_workout_feed=True,
         )
 
     @property
