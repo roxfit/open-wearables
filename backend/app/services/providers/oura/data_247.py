@@ -637,12 +637,26 @@ class Oura247Data(Base247DataTemplate):
         start_time: datetime,
         end_time: datetime,
     ) -> list[dict[str, Any]]:
-        """Fetch sleep data from Oura API."""
+        """Include the previous bedtime when polling for a single wake date."""
+        first_day = start_time.date()
+        single_day = first_day == end_time.date()
+        # A morning poll can start after both bedtime and wake-up. Only widen
+        # the sleep request, leaving history windows and all other streams alone.
         params = {
-            "start_date": start_time.strftime("%Y-%m-%d"),
+            "start_date": (first_day - timedelta(days=1) if single_day else first_day).isoformat(),
             "end_date": end_time.strftime("%Y-%m-%dT23:59:59"),
         }
-        return self._paginate(db, user_id, "/v2/usercollection/sleep", params)
+        rows = self._paginate(db, user_id, "/v2/usercollection/sleep", params)
+        if not single_day:
+            return rows
+
+        # Compare the local calendar day encoded in the provider timestamp.
+        # Do not re-import yesterday's ended naps or nights on every poll.
+        return [
+            row
+            for row in rows
+            if (wake := parse_iso_datetime(row.get("bedtime_end"))) is not None and wake.date() >= first_day
+        ]
 
     def _extract_sleep_stages(
         self, hypnogram: str | None, epoch_seconds: int, sleep_start: str | None
