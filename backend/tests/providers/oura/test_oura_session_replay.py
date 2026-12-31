@@ -9,8 +9,8 @@ from uuid import uuid4
 import pytest
 from sqlalchemy.orm import Session
 
-from app.models import EventRecord, SeriesSample, SleepDetails, User
-from app.schemas.enums import SeriesType, get_series_type_id
+from app.models import EventRecord, ProviderPriority, SeriesSample, SleepDetails, User
+from app.schemas.enums import ProviderName, SeriesType, get_series_type_id
 from app.services.providers.oura.data_247 import Oura247Data
 from app.services.providers.oura.strategy import OuraStrategy
 from tests.factories import UserFactory
@@ -69,6 +69,9 @@ def test_concurrent_first_delivery_creates_one_oura_session(session_factory: Any
     }
     gate = Barrier(2, timeout=10)
     with session_factory() as setup:
+        # The two real commits bypass the db fixture's rollback. The first source
+        # also creates a global provider priority, which has no user cascade.
+        had_priority = setup.query(ProviderPriority).filter_by(provider=ProviderName.OURA).first() is not None
         setup.add(User(id=uid))
         setup.commit()
 
@@ -93,4 +96,6 @@ def test_concurrent_first_delivery_creates_one_oura_session(session_factory: Any
     finally:
         with session_factory() as cleanup:
             cleanup.query(User).filter_by(id=uid).delete()
+            if not had_priority:
+                cleanup.query(ProviderPriority).filter_by(provider=ProviderName.OURA).delete()
             cleanup.commit()
