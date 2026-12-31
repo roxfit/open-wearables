@@ -637,12 +637,26 @@ class Oura247Data(Base247DataTemplate):
         start_time: datetime,
         end_time: datetime,
     ) -> list[dict[str, Any]]:
-        """Fetch sleep data from Oura API."""
+        """Include the previous bedtime when polling for a single wake date."""
+        first_day = start_time.date()
+        single_day = settings.use_oura_overnight_sleep and first_day == end_time.date()
+        # A morning poll can start after both bedtime and wake-up. Only widen
+        # the sleep request, leaving history windows and all other streams alone.
         params = {
-            "start_date": start_time.strftime("%Y-%m-%d"),
+            "start_date": (first_day - timedelta(days=1) if single_day else first_day).isoformat(),
             "end_date": end_time.strftime("%Y-%m-%dT23:59:59"),
         }
-        return self._paginate(db, user_id, "/v2/usercollection/sleep", params)
+        rows = self._paginate(db, user_id, "/v2/usercollection/sleep", params)
+        if not single_day:
+            return rows
+
+        # Compare the local calendar day encoded in the provider timestamp.
+        # Do not re-import yesterday's ended naps or nights on every poll.
+        return [
+            row
+            for row in rows
+            if (wake := parse_iso_datetime(row.get("bedtime_end"))) is not None and wake.date() >= first_day
+        ]
 
     def _extract_sleep_stages(
         self, hypnogram: str | None, epoch_seconds: int, sleep_start: str | None
@@ -777,7 +791,11 @@ class Oura247Data(Base247DataTemplate):
                 )
                 continue
 
-            utcoff = start_dt.utcoffset()
+            # Daily summaries add this offset to the wake timestamp. The offset
+            # can change overnight, and UTC at wake is a valid zero offset.
+            utcoff = end_dt.utcoffset() if settings.use_oura_overnight_sleep else None
+            if utcoff is None:
+                utcoff = start_dt.utcoffset()
             if utcoff is not None:
                 zone_offset = offset_to_iso(int(utcoff.total_seconds()))
 
@@ -821,8 +839,14 @@ class Oura247Data(Base247DataTemplate):
 
             sleep_record_id = None
             try:
+                # Separate Oura IDs can be a nap and a main sleep with touching windows.
                 stored = event_record_service.create_or_merge_sleep(
-                    db, user_id, record, detail, settings.sleep_end_gap_minutes
+                    db,
+                    user_id,
+                    record,
+                    detail,
+                    settings.sleep_end_gap_minutes,
+                    match_by_session_id=settings.use_oura_overnight_sleep,
                 )
                 sleep_record_id = stored.id
                 count += 1
