@@ -43,6 +43,15 @@ Oura provides access to sleep, readiness, activity, heart rate, and workout data
 **We recommend running Oura in webhook mode.** You get data as soon as Oura finalizes it - typically within seconds instead of up to an hour - with less API traffic and no polling lag. Open Wearables still falls back to periodic pull, so webhooks are purely additive. See **Enable webhooks (recommended)** in the walkthrough below.
 </Tip>
 
+### Testing overnight sleep on an isolated worker
+
+Leave `OURA_OVERNIGHT_SLEEP_ENABLED` unset on shared workers. It defaults to false and is ignored in production.
+On an isolated test stack with its own database and queue, set `OURA_OVERNIGHT_SLEEP_ENABLED=true` on the API and workers.
+A single-day poll then includes the previous bedtime and skips sessions that ended before the requested local date.
+Sessions use the wake offset. Separate Oura IDs keep a nap distinct from the main sleep on repeat imports.
+Multi-day request windows and other data streams stay unchanged. Clear the flag and restart the test stack to disable this behaviour.
+The switch does not backfill past nights or undo stored sessions.
+
 ## What you need by the end
 
 - **App credentials**: Client ID + Client Secret from the Oura Developer portal

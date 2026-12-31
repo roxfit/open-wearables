@@ -219,6 +219,13 @@ class Settings(BaseSettings):
     fitbit_default_scope: str = "activity heartrate sleep profile"
 
     # OURA OAUTH SETTINGS
+    oura_overnight_sleep_enabled: bool = False
+
+    @property
+    def use_oura_overnight_sleep(self) -> bool:
+        """Enable only on an isolated non-production stack."""
+        return self.oura_overnight_sleep_enabled and self.environment != EnvironmentType.PRODUCTION
+
     oura_client_id: str | None = None
     oura_client_secret: SecretStr | None = None
     oura_redirect_uri: str | None = None  # Deprecated: use API_BASE_URL

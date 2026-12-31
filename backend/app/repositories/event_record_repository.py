@@ -1413,6 +1413,37 @@ class EventRecordRepository(
         return aggregates
 
     @handle_exceptions
+    def find_sleep_session_for_update(
+        self,
+        db_session: DbSession,
+        user_id: UUID,
+        external_id: str,
+        source: str | None,
+        provider: str | None,
+    ) -> EventRecord | None:
+        """Lock a single provider session even if a correction moves it across midnight."""
+        # A poll and a webhook can both see an empty result before either inserts.
+        # Lock that identity even on its first write. Released on commit or rollback.
+        db_session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": f"sleep:{user_id}:{provider}:{source}:{external_id}"},
+        )
+        return (
+            db_session.query(self.model)
+            .join(DataSource, self.model.data_source_id == DataSource.id)
+            .filter(
+                DataSource.user_id == user_id,
+                DataSource.source == source,
+                DataSource.provider == provider,
+                self.model.category == EventCategory.SLEEP,
+                self.model.type == "sleep_session",
+                self.model.external_id == external_id,
+            )
+            .with_for_update()
+            .one_or_none()
+        )
+
+    @handle_exceptions
     def find_adjacent_sleep_record(
         self,
         db_session: DbSession,

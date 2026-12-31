@@ -639,7 +639,7 @@ class Oura247Data(Base247DataTemplate):
     ) -> list[dict[str, Any]]:
         """Include the previous bedtime when polling for a single wake date."""
         first_day = start_time.date()
-        single_day = first_day == end_time.date()
+        single_day = settings.use_oura_overnight_sleep and first_day == end_time.date()
         # A morning poll can start after both bedtime and wake-up. Only widen
         # the sleep request, leaving history windows and all other streams alone.
         params = {
@@ -791,7 +791,11 @@ class Oura247Data(Base247DataTemplate):
                 )
                 continue
 
-            utcoff = start_dt.utcoffset()
+            # Daily summaries add this offset to the wake timestamp. The offset
+            # can change overnight, and UTC at wake is a valid zero offset.
+            utcoff = end_dt.utcoffset() if settings.use_oura_overnight_sleep else None
+            if utcoff is None:
+                utcoff = start_dt.utcoffset()
             if utcoff is not None:
                 zone_offset = offset_to_iso(int(utcoff.total_seconds()))
 
@@ -835,8 +839,14 @@ class Oura247Data(Base247DataTemplate):
 
             sleep_record_id = None
             try:
+                # Separate Oura IDs can be a nap and a main sleep with touching windows.
                 stored = event_record_service.create_or_merge_sleep(
-                    db, user_id, record, detail, settings.sleep_end_gap_minutes
+                    db,
+                    user_id,
+                    record,
+                    detail,
+                    settings.sleep_end_gap_minutes,
+                    match_by_session_id=settings.use_oura_overnight_sleep,
                 )
                 sleep_record_id = stored.id
                 count += 1

@@ -336,8 +336,13 @@ class EventRecordService(
         record: EventRecordCreate,
         detail: EventRecordDetailCreate,
         threshold_minutes: int,
+        *,
+        match_by_session_id: bool = False,
     ) -> EventRecord:
         """Create a sleep record, merging with any adjacent session within threshold_minutes.
+
+        Providers that identify whole sessions can opt into matching by ID.
+        Without a session ID, the usual adjacency rule still applies.
 
         When an adjacent session already exists in the database within the gap threshold,
         the two records are merged: the time window expands to cover both, stage minutes
@@ -348,7 +353,7 @@ class EventRecordService(
         never loses the original data.
         """
         result, inserted, final_detail = self._create_or_merge_sleep_inner(
-            db_session, user_id, record, detail, threshold_minutes
+            db_session, user_id, record, detail, threshold_minutes, match_by_session_id=match_by_session_id
         )
         if inserted:
             eff = final_detail.sleep_efficiency_score
@@ -409,16 +414,23 @@ class EventRecordService(
         record: EventRecordCreate,
         detail: EventRecordDetailCreate,
         threshold_minutes: int,
+        *,
+        match_by_session_id: bool = False,
     ) -> tuple[EventRecord, bool, EventRecordDetailCreate]:
-        adjacent = self.find_adjacent_sleep_record(
-            db_session,
-            user_id,
-            record.start_datetime,
-            record.end_datetime,
-            threshold_minutes,
-            source=record.source,
-            provider=record.provider,
-        )
+        if match_by_session_id and record.external_id:
+            adjacent = self.crud.find_sleep_session_for_update(
+                db_session, user_id, record.external_id, record.source, self.data_source_repo.provider_of(record).value
+            )
+        else:
+            adjacent = self.find_adjacent_sleep_record(
+                db_session,
+                user_id,
+                record.start_datetime,
+                record.end_datetime,
+                threshold_minutes,
+                source=record.source,
+                provider=record.provider,
+            )
 
         if adjacent is not None:
             # Same external_id → re-ingestion of the same session (e.g. webhook

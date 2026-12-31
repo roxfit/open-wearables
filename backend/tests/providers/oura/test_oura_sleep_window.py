@@ -7,11 +7,15 @@ from uuid import uuid4
 import pytest
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.models import EventRecord, SeriesSample
 from app.schemas.enums import SeriesType, get_series_type_id
 from app.services.providers.oura.data_247 import Oura247Data
 from app.services.providers.oura.strategy import OuraStrategy
+from app.utils.config_utils import EnvironmentType
 from tests.factories import UserFactory
+
+pytestmark = pytest.mark.usefixtures("oura_overnight_sleep")
 
 
 class TestOuraSleepWindow:
@@ -69,3 +73,33 @@ class TestOuraSleepWindow:
         with patch.object(data_247, "_paginate", return_value=[]) as fetch:
             assert data_247.get_sleep_data(MagicMock(), uuid4(), start, end) == []
         assert fetch.call_args.args[-1] == {"start_date": "2024-01-25", "end_date": "2024-02-01T23:59:59"}
+
+    @pytest.mark.parametrize("production", [True, False])
+    def test_unflagged_or_production_import_preserves_original_behaviour(
+        self, data_247: Oura247Data, db: Session, monkeypatch: pytest.MonkeyPatch, production: bool
+    ) -> None:
+        if production:
+            monkeypatch.setattr(settings, "environment", EnvironmentType.PRODUCTION)
+        else:
+            monkeypatch.setattr(settings, "oura_overnight_sleep_enabled", False)
+        assert not settings.use_oura_overnight_sleep
+        uid = uuid4()
+        UserFactory(id=uid)
+        now = datetime(2024, 2, 1, 8, tzinfo=timezone.utc)
+        rows = [
+            {
+                "id": "before",
+                "type": "long_sleep",
+                "bedtime_start": "2024-01-31T17:00:00-01:00",
+                "bedtime_end": "2024-02-01T01:00:00Z",
+                "light_sleep_duration": 7200,
+            }
+        ]
+        with patch.object(data_247, "_paginate", return_value=rows) as fetch:
+            assert data_247.get_sleep_data(db, uid, now, now) == rows
+        assert fetch.call_args.args[-1]["start_date"] == "2024-02-01"
+        target = "app.repositories.event_record_repository.EventRecordRepository.find_sleep_session_for_update"
+        with patch(target) as lookup:
+            assert data_247.save_sleep_data(db, uid, data_247.normalize_sleeps(rows, uid)) == 1
+            lookup.assert_not_called()
+        assert db.query(EventRecord).filter_by(external_id="before").one().zone_offset == "-01:00"
