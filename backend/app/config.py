@@ -199,6 +199,13 @@ class Settings(BaseSettings):
     polar_redirect_uri: str | None = None  # Deprecated: use API_BASE_URL
     polar_default_scope: str = "accesslink.read_all"
 
+    whoop_overnight_sleep_enabled: bool = False
+
+    @property
+    def use_whoop_overnight_sleep(self) -> bool:
+        """Enable only on an isolated non-production stack."""
+        return self.whoop_overnight_sleep_enabled and self.environment != EnvironmentType.PRODUCTION
+
     # WHOOP OAUTH SETTINGS
     whoop_client_id: str | None = None
     whoop_client_secret: SecretStr | None = None

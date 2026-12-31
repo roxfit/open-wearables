@@ -31,8 +31,9 @@ from app.services.providers.templates.base_oauth import BaseOAuthTemplate
 from app.services.providers.whoop.coverage import RECOVERY_SERIES
 from app.services.raw_payload_storage import store_raw_payload
 from app.services.timeseries_service import timeseries_service
+from app.utils.context import sync_run_var
 from app.utils.conversion import kilojoules_to_kcal, seconds_to_minutes
-from app.utils.dates import parse_iso_datetime, to_rfc3339
+from app.utils.dates import as_utc, offset_of, parse_iso_datetime, to_rfc3339
 from app.utils.structured_logging import log_structured
 
 _MAX_PAGE_LIMIT = 25  # Whoop API limit
@@ -61,6 +62,13 @@ def _cycle_day_start(start: datetime, end: datetime, zone_offset: str | None) ->
     delta = _zone_delta(zone_offset)
     local_day = (start + (end - start) / 2 + delta).date()
     return datetime.combine(local_day, time.min, tzinfo=timezone.utc) - delta
+
+
+class SleepWriteError(Exception):
+    def __init__(self, saved: int, truncated: bool) -> None:
+        super().__init__("WHOOP sleep writes incomplete")
+        self.saved = saved
+        self.truncated = truncated
 
 
 class Whoop247Data(Base247DataTemplate):
@@ -231,6 +239,7 @@ class Whoop247Data(Base247DataTemplate):
             user_id=user_id,
             provider=ProviderName.WHOOP,
             category=HealthScoreCategory.SLEEP,
+            zone_offset=normalized.get("zone_offset") if settings.use_whoop_overnight_sleep else None,
             value=performance,
             recorded_at=timestamp,
             components=components or None,
@@ -249,6 +258,12 @@ class Whoop247Data(Base247DataTemplate):
         nap = raw_sleep.get("nap", False)
         cycle_id = raw_sleep.get("cycle_id")
         zone_offset = raw_sleep.get("zone_offset")
+        if settings.use_whoop_overnight_sleep:
+            # WHOOP v2 typically returns UTC timestamps with the local offset separately.
+            zone_offset = raw_sleep.get("timezone_offset") or zone_offset
+            if not zone_offset and end_time:
+                wake = parse_iso_datetime(end_time)
+                zone_offset = offset_of(wake) if wake else None
 
         # Extract score data (may be None if not scored yet)
         score = raw_sleep.get("score", {}) or {}
@@ -282,9 +297,10 @@ class Whoop247Data(Base247DataTemplate):
         # Efficiency percentage
         efficiency = score.get("sleep_efficiency_percentage")
 
-        # Generate UUID for our internal ID (use Whoop ID if it's a valid UUID string)
+        # Linked OW profiles can share a vendor UUID. The new path matches it
+        # as an external ID per owner, with an independent internal primary key.
         internal_id = uuid4()
-        if sleep_id:
+        if sleep_id and not settings.use_whoop_overnight_sleep:
             with suppress(ValueError, TypeError):
                 internal_id = UUID(sleep_id)
 
@@ -292,7 +308,7 @@ class Whoop247Data(Base247DataTemplate):
             "id": internal_id,
             "user_id": user_id,
             "provider": self.provider_name,
-            "timestamp": start_time or end_time,
+            "timestamp": end_time if settings.use_whoop_overnight_sleep else start_time or end_time,
             "start_time": start_time,
             "end_time": end_time,
             "zone_offset": zone_offset,
@@ -321,8 +337,8 @@ class Whoop247Data(Base247DataTemplate):
         db: DbSession,
         user_id: UUID,
         normalized_sleep: dict[str, Any],
-    ) -> None:
-        """Save normalized sleep data to database as EventRecord with SleepDetails."""
+    ) -> tuple[UUID, bool] | None:
+        """Return the record id and change status when reconciling by session."""
         sleep_id = normalized_sleep["id"]
 
         # Parse start and end times
@@ -342,7 +358,15 @@ class Whoop247Data(Base247DataTemplate):
             elif isinstance(end_time, datetime):
                 end_dt = end_time
 
-        if not start_dt or not end_dt:
+        if settings.use_whoop_overnight_sleep:
+            if (
+                not start_dt
+                or not end_dt
+                or as_utc(start_dt) >= as_utc(end_dt)
+                or not normalized_sleep.get("whoop_sleep_id")
+            ):
+                raise ValueError("Invalid WHOOP sleep identity or interval")
+        elif not start_dt or not end_dt:
             log_structured(
                 self.logger,
                 "warning",
@@ -351,7 +375,7 @@ class Whoop247Data(Base247DataTemplate):
                 task="save_sleep_data",
                 user_id=str(user_id),
             )
-            return
+            return None
 
         # Create EventRecord for sleep
         record = EventRecordCreate(
@@ -392,17 +416,56 @@ class Whoop247Data(Base247DataTemplate):
             is_nap=normalized_sleep.get("is_nap", False),
         )
 
-        try:
-            event_record_service.create_or_merge_sleep(db, user_id, record, detail, settings.sleep_end_gap_minutes)
-        except Exception as e:
-            log_structured(
-                self.logger,
-                "error",
-                f"Error saving sleep record {sleep_id}: {e}",
-                provider="whoop",
-                task="save_sleep_data",
-                user_id=str(user_id),
+        if not settings.use_whoop_overnight_sleep:
+            try:
+                event_record_service.create_or_merge_sleep(db, user_id, record, detail, settings.sleep_end_gap_minutes)
+            except Exception as e:
+                log_structured(
+                    self.logger,
+                    "error",
+                    f"Error saving sleep record {sleep_id}: {e}",
+                    provider="whoop",
+                    task="save_sleep_data",
+                    user_id=str(user_id),
+                )
+            return None
+
+        previous = self.event_record_repo.find_sleep_session_for_update(
+            db, user_id, str(normalized_sleep["whoop_sleep_id"]), self.provider_name, self.provider_name
+        )
+        if previous is not None and (old := previous.sleep_detail) is not None:
+            # A stale pending response must never erase a scored session.
+            if old.sleep_total_duration_minutes is not None and detail.sleep_total_duration_minutes is None:
+                return previous.id, False
+            if (
+                previous.start_datetime == start_dt
+                and previous.end_datetime == end_dt
+                and previous.zone_offset == record.zone_offset
+                and all(
+                    getattr(old, key) == getattr(detail, key) for key in detail.model_fields_set if key != "record_id"
+                )
+            ):
+                return previous.id, False
+
+        saved = event_record_service.create_or_merge_sleep(
+            db, user_id, record, detail, settings.sleep_end_gap_minutes, match_by_session_id=True
+        )
+        return saved.id, True
+
+    def reconcile_sleep(self, db: DbSession, user_id: UUID, raw: dict[str, Any]) -> bool:
+        normalized, score = self.normalize_sleep(raw, user_id)
+        result = self.save_sleep_data(db, user_id, normalized)
+        if result is None:
+            raise ValueError("Missing WHOOP sleep write result")
+        record_id, changed = result
+        if score:
+            changed |= health_score_service.save_session_score(
+                db,
+                score.model_copy(update={"event_record_id": record_id}),
+                previous_time=parse_iso_datetime(raw.get("start")),
             )
+        db.commit()
+        return changed
 
     def get_sleep_record(
         self,
@@ -435,6 +498,8 @@ class Whoop247Data(Base247DataTemplate):
         if not raw:
             return 0, None
         closed_at = None if raw.get("nap") else parse_iso_datetime(raw.get("start"))
+        if settings.use_whoop_overnight_sleep:
+            return int(self.reconcile_sleep(db, user_id, raw)), closed_at
         try:
             normalized, health_score = self.normalize_sleep(raw, user_id)
             self.save_sleep_data(db, user_id, normalized)
@@ -461,6 +526,19 @@ class Whoop247Data(Base247DataTemplate):
         """Load sleep data from API and save to database. Returns (saved, partial)."""
         raw_data, truncated = self._fetch_paginated(db, user_id, _SLEEP_ENDPOINT, start_time, end_time, "sleep")
         count = 0
+        if settings.use_whoop_overnight_sleep:
+            failure: Exception | None = None
+            for item in raw_data:
+                try:
+                    count += int(self.reconcile_sleep(db, user_id, item))
+                except Exception as exc:
+                    db.rollback()
+                    failure = exc
+            if failure is not None:
+                # Report incomplete pages to the task even if other records were saved.
+                raise SleepWriteError(count, truncated) from failure
+            return count, truncated
+
         health_scores: list[HealthScoreCreate] = []
         for item in raw_data:
             try:
@@ -499,18 +577,29 @@ class Whoop247Data(Base247DataTemplate):
             user_id: User UUID
             start_time: Start of date range (defaults to 30 days ago)
             end_time: End of date range (defaults to now)
-            is_first_sync: Whether this is the first sync (unused, for API compatibility)
+            is_first_sync: Initial imports keep their explicit bounds.
         """
         start_time, end_time = self.resolve_window(start_time, end_time)
 
         run = self.sync_run(db, user_id)
 
+        sync = sync_run_var.get()
+        sleep_start = start_time
+        if settings.use_whoop_overnight_sleep and sync and sync.incremental_pull and not is_first_sync:
+            # Polling can move past wake-up before WHOOP finishes scoring.
+            # Widen the two existing requests, preserving a longer outage window.
+            sleep_start = min(start_time, end_time - timedelta(hours=48))
+
         with run.step("sleep") as step:
-            saved, truncated = self.load_and_save_sleep(db, user_id, start_time, end_time)
+            try:
+                saved, truncated = self.load_and_save_sleep(db, user_id, sleep_start, end_time)
+            except SleepWriteError as exc:
+                run.result.record("sleep", exc.saved, truncated=exc.truncated)
+                raise
             step.record(saved, truncated=truncated)
 
         with run.step("recovery") as step:
-            saved, truncated = self.load_and_save_recovery(db, user_id, start_time, end_time)
+            saved, truncated = self.load_and_save_recovery(db, user_id, sleep_start, end_time)
             step.record(saved, truncated=truncated)
 
         with run.step("cycles") as step:
@@ -734,6 +823,9 @@ class Whoop247Data(Base247DataTemplate):
             try:
                 timestamp = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
             except (ValueError, AttributeError):
+                # A replay must never create a fresh recovery at each poll time.
+                if settings.use_whoop_overnight_sleep:
+                    raise ValueError("Invalid WHOOP recovery time") from None
                 timestamp = datetime.now(timezone.utc)
 
         normalized = {
@@ -780,7 +872,7 @@ class Whoop247Data(Base247DataTemplate):
         sleep_id = normalized_recovery.get("sleep_id")
         if sleep is None and sleep_id:
             sleep = self.event_record_repo.get_by_external_id(db, user_id, str(sleep_id), provider=self.provider_name)
-        if sleep is None and sleep_id:
+        if sleep is None and sleep_id and not settings.use_whoop_overnight_sleep:
             # Its sleep merged into the segment before it keeps only that segment's id: the merged sleep is the
             # one that ended shortly before the recovery was scored. A sleep not synced yet has no such neighbour.
             sleep = self.event_record_repo.main_sleep_ended_before(
@@ -852,9 +944,17 @@ class Whoop247Data(Base247DataTemplate):
                 return WriteCounts(0, 0)
             count = self.save_recovery_data(db, user_id, normalized)
             if health_score:
-                health_score_service.create(db, health_score)
+                if settings.use_whoop_overnight_sleep:
+                    # A pull may already have imported this recovery.
+                    count += health_score_service.bulk_create(db, [health_score])
+                    db.commit()
+                else:
+                    health_score_service.create(db, health_score)
             return count
         except Exception as e:
+            if settings.use_whoop_overnight_sleep:
+                db.rollback()
+                raise
             log_structured(
                 self.logger,
                 "warning",

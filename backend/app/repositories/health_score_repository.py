@@ -7,7 +7,7 @@ from sqlalchemy import Date, and_, cast, func, or_, select, tuple_
 from sqlalchemy.dialects.postgresql import insert
 
 from app.database import DbSession
-from app.models import DataSource, HealthScore, SleepDetails
+from app.models import DataSource, EventRecord, HealthScore, SleepDetails
 from app.repositories.data_point_series_repository import WriteCounts
 from app.repositories.repositories import CrudRepository, source_priority_order
 from app.schemas.enums import DeviceType, HealthScoreCategory, ProviderName
@@ -22,6 +22,51 @@ def _utc_midnight(moment: datetime) -> datetime:
 
 
 class HealthScoreRepository(CrudRepository[HealthScore, HealthScoreCreate, HealthScoreUpdate]):
+    def save_session_score(self, db_session: DbSession, score: HealthScore, previous_time: datetime | None) -> bool:
+        """Update a session score in place, including legacy provider scores keyed by bedtime."""
+        if score.event_record_id is None:
+            raise ValueError("Session id required")
+        # A concurrent delivery may have moved the session while the event commit
+        # released its lock. Serialize first-time score inserts on the parent row.
+        session_end = (
+            db_session.query(EventRecord.end_datetime)
+            .join(DataSource, DataSource.id == EventRecord.data_source_id)
+            .filter(
+                EventRecord.id == score.event_record_id,
+                DataSource.user_id == score.user_id,
+                DataSource.provider == score.provider,
+            )
+            .with_for_update(of=EventRecord)
+            .scalar()
+        )
+        if session_end is None or session_end != score.recorded_at:
+            return False
+        candidates = db_session.query(HealthScore).filter(
+            HealthScore.user_id == score.user_id,
+            HealthScore.provider == score.provider,
+            HealthScore.category == score.category,
+            HealthScore.data_source_id.is_(None),
+        )
+        existing = (
+            candidates.filter(HealthScore.event_record_id == score.event_record_id).with_for_update().one_or_none()
+        )
+        if existing is None and previous_time is not None:
+            existing = (
+                candidates.filter(HealthScore.event_record_id.is_(None), HealthScore.recorded_at == previous_time)
+                .with_for_update()
+                .one_or_none()
+            )
+        if existing is None:
+            db_session.add(score)
+            # Creating the score for an already reported sleep is not a second session.
+            return False
+        fields = ("event_record_id", "recorded_at", "zone_offset", "value", "components")
+        if all(getattr(existing, key) == getattr(score, key) for key in fields):
+            return False
+        for key in fields:
+            setattr(existing, key, getattr(score, key))
+        return True
+
     def get_by_all_components(self, db_session: DbSession, components: list[str]) -> list[HealthScore]:
         """Return health scores whose components JSONB contains all specified keys (?& operator)."""
         return db_session.query(HealthScore).filter(HealthScore.components.has_all(components)).all()

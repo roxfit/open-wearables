@@ -313,7 +313,21 @@ def sync_vendor_data(
                 # Set here, not earlier: the skip paths above must not leave it set.
                 run_context = ExitStack()
                 run_context.enter_context(
-                    sync_run_context(SyncRunContext(run_id=run_id, source=sync_source, scope=sync_scope))
+                    sync_run_context(
+                        SyncRunContext(
+                            run_id=run_id,
+                            source=sync_source,
+                            scope=sync_scope,
+                            incremental_pull=(
+                                provider_name == "whoop"
+                                and settings.use_whoop_overnight_sleep
+                                and not is_historical
+                                and start_date is None
+                                and end_date is None
+                                and connection.last_synced_at is not None
+                            ),
+                        )
+                    )
                 )
                 try:
                     # Inside the try: the finally below is what stops the renewal thread.
