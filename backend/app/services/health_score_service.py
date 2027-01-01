@@ -1,3 +1,4 @@
+from datetime import datetime
 from logging import Logger, getLogger
 from uuid import UUID
 
@@ -25,6 +26,11 @@ class HealthScoreService(
 
     def __init__(self, log: Logger):
         super().__init__(crud_model=HealthScoreRepository, model=HealthScore, log=log)
+
+    def save_session_score(
+        self, db_session: DbSession, score: HealthScoreCreate, previous_time: datetime | None
+    ) -> bool:
+        return self.crud.save_session_score(db_session, HealthScore(**score.model_dump()), previous_time)
 
     @handle_exceptions
     def get_by_all_components(self, db_session: DbSession, components: list[str]) -> list[HealthScore]:

@@ -264,7 +264,14 @@ class WhoopWebhookHandler(BaseWebhookHandler):
                         "reason": "missing_cycle_id",
                         "resource_id": resource_id,
                     }
+                # Recovery can arrive before sleep.updated. Reuse the sleep we
+                # fetched for the cycle so its measurements have the right parent.
+                sleep_changed = False
+                if settings.use_whoop_overnight_sleep and str(sleep.get("id")) == resource_id:
+                    sleep_changed = self.data_247.reconcile_sleep(db, user_id, sleep)
                 count = self.data_247.load_single_recovery(db, user_id, str(cycle_id))
+                if sleep_changed:
+                    count += 1
             case _:
                 return {"status": "ignored", "reason": f"unhandled_event_type: {event_type}"}
 

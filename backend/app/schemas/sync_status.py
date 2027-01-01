@@ -146,6 +146,8 @@ class SyncRunContext(BaseModel):
     run_id: str
     source: SyncSource
     scope: SyncScope
+    # Internal only. A live run with explicit dates must honour those dates.
+    incremental_pull: bool = Field(default=False, exclude=True)
 
     def as_payload(self) -> dict[str, str]:
         return {"run_id": self.run_id, "source": str(self.source), "scope": str(self.scope)}
